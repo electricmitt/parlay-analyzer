@@ -122,7 +122,7 @@ def _notify_run(s, res: dict, run_id: int) -> None:
     if withdrawn:  # one message per run, however many picks are affected
         lines = [f"{s.get(Player, p.player_id).name} {p.side} {p.line:g} {MARKET_LABELS[p.market]}" for p in withdrawn]
         notify(s, f"withdrawn-run-{run_id}", "withdrawal", f"WITHDRAWN: {len(withdrawn)} pick(s)",
-               ("Player availability changed" if get_settings().pick_strategy == "price"
+               ("Player availability changed" if get_settings().pick_strategy != "model"
                 else "No longer meet eligibility filters") + f" as of run {run_id}:\n" + "\n".join(lines))
 
 

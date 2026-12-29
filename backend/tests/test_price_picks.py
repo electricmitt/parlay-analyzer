@@ -15,7 +15,7 @@ from courtside.services.digest import build_digest, send_pick_alert
 from courtside.services.grading import grade_games
 from courtside.services.ingest import et_date
 from courtside.services.performance import beat_close, performance_report
-from courtside.services.price_picks import find_price_picks
+from courtside.services.price_picks import find_likely_picks, find_price_picks
 
 from .conftest import add_injury_snapshot, add_odds, add_production_model, add_today_game, make_league
 
@@ -136,6 +136,53 @@ def test_closing_run_publishes_nothing(slate):
     _mistake(slate)
     slate.run(publish_game_ids=set())
     assert not _published(slate.s)
+
+
+# ------------------------------------------------------------------ likeliest winners per game
+@pytest.fixture
+def likely(slate, monkeypatch):
+    monkeypatch.setattr(get_settings(), "pick_strategy", "likely")
+    return slate
+
+
+def _three_books(sl, player, over, under, line=20.5):
+    for b in ("fanduel", "draftkings", "betmgm"):
+        add_odds(sl.s, sl.g.id, player, line, over, under, book=b)
+
+
+def test_likely_uses_the_easiest_line_across_books():
+    p = find_likely_picks([q("a", -110, -110), q("b", -110, -110), q("c", -110, -110, line=18.5)], utcnow(), 45)
+    best = p[("g", "100", "pts")]
+    assert (best.snapshot.book, best.side) == ("c", "over") and best.fair_prob > 0.5
+
+
+def test_likely_needs_three_fresh_books():
+    assert find_likely_picks([q("a", -150, 120), q("b", -150, 120), q("c", -150, 120, age_min=90)], utcnow(), 45) == {}
+
+
+def test_likely_sends_the_two_best_players_once(likely):
+    for player, over, under in (("100", -115, -105), ("101", -160, 130), ("102", 130, -160), ("200", -110, -110)):
+        _three_books(likely, player, over, under)
+    assert likely.run()["recommended"] == 2
+    assert {(p.player_id, p.side) for p in _published(likely.s)} == {("101", "over"), ("102", "under")}
+    likely.run()
+    assert len(_published(likely.s)) == 2  # a second run must not add the next-best players
+
+
+def test_likely_skips_injured_players_for_the_next_best(likely):
+    add_injury_snapshot(likely.s, [("101", "Questionable")])
+    for player, over, under in (("100", -115, -105), ("101", -160, 130), ("102", 130, -160)):
+        _three_books(likely, player, over, under)
+    likely.run()
+    assert {p.player_id for p in _published(likely.s)} == {"100", "102"}
+
+
+def test_likely_alert_shows_chance_and_break_even(likely):
+    _three_books(likely, "101", -160, 130)
+    likely.run()
+    send_pick_alert(likely.s, 1, [likely.g.id])
+    body = likely.s.execute(select(Notification).where(Notification.kind == "digest")).scalars().one().body
+    assert "Test Player 101 OVER 20.5" in body and "59% to win" in body and "needs 62% to break even" in body
 
 
 # ------------------------------------------------------------------ alerts and scorekeeping

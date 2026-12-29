@@ -27,7 +27,9 @@ from ..odds_math import (
     expected_value_with_push, implied_prob, kelly_fraction, lowest_fair_price, no_vig_two_way, prob_to_american,
 )
 from .ingest import injuries_fresh, latest_injuries, latest_odds, team_roster
-from .price_picks import PricePick, find_price_picks
+from .price_picks import (
+    MARKET_STRATEGIES, PricePick, find_likely_picks, find_price_picks, pick_strategy_of, top_per_game,
+)
 
 BLOCKING_INJURY = {"out", "doubtful", "suspension", "suspended"}
 UNCERTAIN_INJURY = {"questionable", "day-to-day", "game time decision", "gtd"}
@@ -198,11 +200,15 @@ def price_eval(e: PropEval, pick: PricePick, injury, injuries_ok: bool) -> PropE
     """Replace the model's estimate with the other books' fair price. Flat stakes, so no Kelly size."""
     reasons = availability_reasons(injury, injuries_ok)
     floor = lowest_fair_price(pick.fair_prob)
-    why = (f"{pick.other_books} other books price this at {pick.fair_prob:.1%} fair; "
-           f"{e.snapshot.book} pays {pick.price:+d}, worth it down to {floor:+d}")
+    if pick.strategy == "likely":
+        why = (f"{pick.other_books} books together give this a {pick.fair_prob:.1%} chance; "
+               f"{pick.price:+d} needs {implied_prob(pick.price):.1%} to break even")
+    else:
+        why = (f"{pick.other_books} other books price this at {pick.fair_prob:.1%} fair; "
+               f"{e.snapshot.book} pays {pick.price:+d}, worth it down to {floor:+d}")
     return replace(e, p_win=pick.fair_prob, ev=pick.ev, fair=prob_to_american(pick.fair_prob), kelly_units=0.0,
                    eligible=not reasons, reasons=reasons, factors=[why] + e.factors,
-                   data_quality={**e.data_quality, "strategy": "price", "min_price": floor,
+                   data_quality={**e.data_quality, "strategy": pick.strategy, "min_price": floor,
                                  "other_books": pick.other_books, "model_prob": round(e.p_win, 4)})
 
 
@@ -211,7 +217,7 @@ def analyze_day(s: Session, day: dt.date, run: AnalysisRun, mv: ModelVersion, pu
                 only_game_ids: Collection[str] | None = None) -> dict:
     """`only_game_ids` limits the analysis, `publish_game_ids` limits new picks (None = every game)."""
     st = get_settings()
-    by_price = st.pick_strategy == "price"
+    by_price = st.pick_strategy in MARKET_STRATEGIES
     now = utcnow()
     games = [g for g in s.execute(select(Game).where(Game.game_date == day)).scalars()
              if g.start_time > now and g.status == "STATUS_SCHEDULED"
@@ -250,11 +256,21 @@ def analyze_day(s: Session, day: dt.date, run: AnalysisRun, mv: ModelVersion, pu
     game_ids = [g.id for g in games]
     snaps = [sn for sn in latest_odds(s, game_ids) if sn.market in MARKETS]
     cons = consensus_novig(snaps)
-    price_picks = find_price_picks(snaps, now, st.max_odds_age_min) if by_price else {}
     # previous active predictions for these (not yet started) games get superseded/withdrawn
     prev_active = s.execute(select(Prediction).where(Prediction.game_id.in_(game_ids),
                                                      Prediction.status == "active")).scalars().all()
     games_by_id = {g.id: g for g in games}
+    price_picks: dict[tuple, PricePick] = {}
+    if st.pick_strategy == "price":
+        price_picks = find_price_picks(snaps, now, st.max_odds_age_min)
+    elif st.pick_strategy == "likely":
+        sent: dict[str, int] = defaultdict(int)
+        taken = {(p.game_id, p.player_id, p.market) for p in prev_active if p.published}
+        for p in prev_active:
+            sent[p.game_id] += int(p.published and pick_strategy_of(p) == "likely")
+        price_picks = top_per_game({
+            k: v for k, v in find_likely_picks(snaps, now, st.max_odds_age_min).items()
+            if k not in taken and k[:2] in sims and not availability_reasons(sims[k[:2]]["injury"], inj_ok)}, sent)
     cands = []  # (snapshot, best side eval, sim, summary)
     for sn in snaps:
         key = (sn.game_id, sn.player_id)
@@ -283,7 +299,9 @@ def analyze_day(s: Session, day: dt.date, run: AnalysisRun, mv: ModelVersion, pu
                     chosen = price_eval(next(e for e in evals if e.side == pick.side), pick, sim["injury"], inj_ok)
                 else:
                     chosen = replace(chosen, eligible=False, kelly_units=0.0,
-                                     reasons=chosen.reasons + ["price does not beat the other books"])
+                                     reasons=chosen.reasons + ["not chosen: " + ("price does not beat the other books"
+                                                                          if st.pick_strategy == "price" else
+                                                                          "other players in this game are likelier")])
             cands.append((sn, chosen, sim, summarize(draws)))
 
     # Publish: per (player, market, side) the best eligible book (ties -> preferred book).

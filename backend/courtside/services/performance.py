@@ -10,11 +10,11 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..config import ET
+from ..config import ET, get_settings
 from ..models import ManualBet, ModelVersion, Prediction
 from ..modeling.evaluate import brier, calibration_table, log_loss
 from ..odds_math import implied_prob, profit_units
-from .price_picks import is_price_pick
+from .price_picks import pick_strategy_of
 
 
 def _et_date(p: Prediction) -> dt.date:
@@ -32,7 +32,7 @@ def settled_predictions(s: Session, record_type: str) -> list[Prediction]:
         q = q.where(Prediction.status.in_(["locked", "active"]))
     elif record_type == "price":
         q = q.where(Prediction.published.is_(True), Prediction.status.in_(["locked", "active"]))
-        return [p for p in s.execute(q).scalars() if is_price_pick(p)]
+        return [p for p in s.execute(q).scalars() if pick_strategy_of(p) == get_settings().pick_strategy]
     return list(s.execute(q).scalars())
 
 

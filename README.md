@@ -106,11 +106,15 @@ asserts that the features don't change (no leakage).
 
 These thresholds are initial defaults. Change them only on walk-forward evidence.
 
-### What gets published: price picks (since 2026-12-29)
+### What gets published (since 2026-12-29)
+
+`PICK_STRATEGY=likely` (current) sends the 2 players most likely to win in each game. The chance comes from
+all books' lines and prices together, not from the projection model. On stored odds this won about 55% but
+lost about 3-4% of stakes, because the prices need about 57% to break even.
 
 `PICK_STRATEGY=price` publishes a pick only when one book pays at least the fair price implied by two or
 more *other* books at the same line. Projections are background information. Picks go out about 60 minutes
-before each game and closing prices are recorded about 15 minutes before. The rule is on paper trial for
+before each game and closing prices are recorded about 15 minutes before. The rule is meant for a paper trial for
 its first 200 graded picks; see `docs/superpowers/specs/2026-12-29-price-picks-design.md`.
 `PICK_STRATEGY=model` restores the older model-based picks described above.
 

@@ -1,7 +1,7 @@
 """Daily autonomous workflow (America/New_York).
 
   09:00  morning analysis (schedule, stats, injuries, odds, projections) -> morning digest
-  PICK_STRATEGY=price: ~60 min before each game -> picks; ~15 min before -> closing prices
+  PICK_STRATEGY=likely|price: ~60 min before each game -> picks; ~15 min before -> closing prices
   PICK_STRATEGY=model:
   ~T-30  before the FIRST game: refresh analysis -> pre-tip digest (PRETIP_DIGEST_MINUTES)
   13:00  afternoon analysis (refresh injuries/odds, recompute, preliminary picks)
@@ -100,7 +100,7 @@ def retry_tick() -> None:
 
 def pregame_tick() -> None:
     from ..config import get_settings
-    if get_settings().pick_strategy == "price":
+    if get_settings().pick_strategy != "model":
         return _price_tick()
     now = utcnow()
     with session_scope() as s:
@@ -196,7 +196,7 @@ def build_scheduler(sched_cls=BlockingScheduler):
     if "afternoon" in runs:
         sch.add_job(lambda: run_analysis(run_type="afternoon"), "cron", hour=13, minute=0, id="afternoon",
                     misfire_grace_time=3600, coalesce=True)
-    by_price = get_settings().pick_strategy == "price"
+    by_price = get_settings().pick_strategy != "model"
     if by_price or "pregame" in runs:
         sch.add_job(pregame_tick, "cron", minute="*/5", hour="10-23", id="pregame", coalesce=True, max_instances=1)
     if not by_price:

@@ -1,5 +1,8 @@
 # Price-mistake picks: design
 
+> **Update 2026-12-29:** the owner chose the 2 likeliest winners per game (`PICK_STRATEGY=likely`) over this
+> price rule. Timing, alerts, retries and scorekeeping below still apply. `PICK_STRATEGY=price` restores this rule.
+
 **Why:** From 2026-11-04 to 2026-12-28 the model's published picks went 112-113 (-5.4u) and the model
 added nothing to the market price. Betting only prices that beat the other books went 133-107 (+24.7u)
 on the same stored odds. About 20 rules were compared and the prices themselves imply only ~1% edge,

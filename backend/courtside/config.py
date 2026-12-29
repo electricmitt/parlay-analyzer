@@ -32,9 +32,10 @@ class Settings(BaseSettings):
     # Stop pulling odds when the monthly balance would drop below this many credits.
     odds_api_min_credits: int = 0
 
-    # What chooses published picks: "price" = a book paying more than the other books' fair price;
+    # What chooses published picks: "likely" = the players most likely to win in each game, from every
+    # book's prices; "price" = a book paying more than the other books' fair price;
     # "model" = the projection model's own estimated edge (lost to the market in Nov-Dec 2026).
-    pick_strategy: str = "price"
+    pick_strategy: str = "likely"
 
     # --- Eligibility filters (initial defaults; tune via walk-forward only) ---
     min_ev: float = 0.03                 # minimum EV per unit staked
