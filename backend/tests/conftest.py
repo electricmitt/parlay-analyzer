@@ -12,6 +12,16 @@ from courtside.models import (
 )
 
 
+@pytest.fixture(autouse=True)
+def model_strategy(monkeypatch):
+    """Tests describe the model strategy unless they switch to PICK_STRATEGY=price themselves."""
+    from courtside.config import get_settings
+    monkeypatch.setenv("PICK_STRATEGY", "model")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 @pytest.fixture()
 def session(tmp_path, monkeypatch):
     url = f"sqlite:///{tmp_path / 'test.db'}"

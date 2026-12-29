@@ -26,6 +26,7 @@ export type Block = {
   n: number; wins: number; losses: number; pushes: number; voids: number; win_rate: number | null;
   units: number; roi: number | null; expected_roi: number | null; max_drawdown: number;
   brier?: number; brier_market?: number; log_loss?: number; avg_clv: number | null;
+  close_measured: number; beat_close_rate: number | null;
   calibration?: { bin: string; n: number; mean_pred: number; obs_rate: number }[];
 };
 export type Run = {

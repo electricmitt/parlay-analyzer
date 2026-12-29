@@ -21,7 +21,8 @@ type Perf = {
 };
 
 const TYPES = [
-  ["published", "Published picks"],
+  ["price", "Price picks (trial)"],
+  ["published", "All published picks"],
   ["paper", "Paper (all evaluated props)"],
   ["withdrawn", "Withdrawn picks"],
 ] as const;
@@ -46,7 +47,7 @@ function BreakdownTable({ title, data }: { title: string; data?: Record<string, 
 }
 
 export default function Performance() {
-  const [rt, setRt] = useState<(typeof TYPES)[number][0]>("published");
+  const [rt, setRt] = useState<(typeof TYPES)[number][0]>("price");
   const { data, error } = useApi<Perf>(`/api/performance?record_type=${rt}`);
   const settled = useApi<SettledRow[]>(`/api/predictions/settled?record_type=${rt}`);
   const rows = settled.data ?? [];
@@ -67,9 +68,10 @@ export default function Performance() {
             <Stat label="Record (W-L-P)" value={`${o.wins}-${o.losses}-${o.pushes}`} hint={`${o.voids} void`} />
             <Stat label="Win rate" value={pct(o.win_rate, 1)} />
             <Stat label="Profit (units)" value={num(o.units, 2)} />
-            <Stat label="ROI" value={signedPct(o.roi)} hint={`model expected ${signedPct(o.expected_roi)}`} />
+            <Stat label="ROI" value={signedPct(o.roi)} hint={`expected ${signedPct(o.expected_roi)}`} />
             <Stat label="Max drawdown" value={`${num(o.max_drawdown, 2)}u`} />
             <Stat label="Brier (model / market)" value={<span className="text-base">{num(o.brier, 3)} / {num(o.brier_market, 3)}</span>} hint={`avg CLV ${signedPct(o.avg_clv)}`} />
+            <Stat label="Beat the closing price" value={pct(o.beat_close_rate, 1)} hint={`${o.close_measured} picks measured`} />
           </div>
           <div className="grid grid-cols-3 gap-3">
             {(["today", "last_7_days", "last_30_days"] as const).map((k) => (

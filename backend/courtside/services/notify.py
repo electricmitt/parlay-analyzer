@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import datetime as dt
 import logging
 
 import httpx
@@ -14,13 +15,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..models import Notification
+from ..models import Notification, utcnow
 
 log = logging.getLogger(__name__)
+RETRY_HOURS = 12
 TELEGRAM_LIMIT = 4000  # API hard limit is 4096 characters per message
 
 
-def notify(s: Session, dedupe_key: str, kind: str, title: str, body: str) -> Notification | None:
+def notify(s: Session, dedupe_key: str, kind: str, title: str, body: str,
+           retry_until: dt.datetime | None = None) -> Notification | None:
     if s.execute(select(Notification.id).where(Notification.dedupe_key == dedupe_key)).first():
         return None
     n = Notification(dedupe_key=dedupe_key, kind=kind, title=title, body=body, delivered={})
@@ -29,8 +32,27 @@ def notify(s: Session, dedupe_key: str, kind: str, title: str, body: str) -> Not
             s.add(n)
     except IntegrityError:
         return None
-    n.delivered = _deliver(kind, title, body)
+    res = _deliver(kind, title, body)
+    if res.get("telegram") is False:
+        res["retry_until"] = (retry_until or utcnow() + dt.timedelta(hours=RETRY_HOURS)).isoformat()
+    n.delivered = res
     return n
+
+
+def retry_failed(s: Session) -> int:
+    """Resend Telegram messages that failed and are still useful. Returns how many got through."""
+    now, sent = utcnow(), 0
+    recent = s.execute(select(Notification).where(Notification.created_at >= now - dt.timedelta(days=2))
+                       .order_by(Notification.created_at)).scalars().all()
+    for n in recent:
+        until = (n.delivered or {}).get("retry_until")
+        if n.delivered.get("telegram") is not False or until is None or dt.datetime.fromisoformat(until) <= now:
+            continue
+        if not send_telegram(f"{n.title}\n\n{n.body}"):
+            break  # still offline: try again on the next tick
+        n.delivered = {**n.delivered, "telegram": True, "retried": True}
+        sent += 1
+    return sent
 
 
 def _wants(kinds_csv: str, kind: str) -> bool:

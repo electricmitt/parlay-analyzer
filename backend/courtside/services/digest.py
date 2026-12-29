@@ -14,6 +14,8 @@ from ..modeling.baseline import MARKET_LABELS
 from ..odds_math import profit_units
 from .learning import production_model
 from .notify import notify
+from .performance import settled_predictions
+from .price_picks import TRIAL_PICKS, is_price_pick
 
 BOOK_NAMES = {"hardrockbet": "Hard Rock", "hardrockbet_fl": "Hard Rock", "draftkings": "DraftKings",
               "fanduel": "FanDuel", "betmgm": "BetMGM", "williamhill_us": "Caesars"}
@@ -51,6 +53,41 @@ def _pick_line(p: Prediction, player: Player, game: Game) -> str:
             f"{game.away_team.abbr} @ {game.home_team.abbr} {_et(game.start_time)} | odds as of {_et(p.odds_fetched_at)}")
 
 
+def _price_pick_line(p: Prediction, player: Player, game: Game) -> str:
+    dq = p.data_quality
+    return (f"• {player.name} {p.side.upper()} {p.line:g} {MARKET_LABELS.get(p.market, p.market)}\n"
+            f"  {BOOK_NAMES.get(p.book, p.book)} {_price(p.price)} | worth it down to {_price(dq['min_price'])}\n"
+            f"  fair {_price(p.fair_odds)} from {dq['other_books']} other books | edge {p.ev:+.1%} | "
+            f"{game.away_team.abbr} @ {game.home_team.abbr} {_et(game.start_time)} | odds as of {_et(p.odds_fetched_at)}")
+
+
+def trial_line(s: Session) -> str:
+    done = [p for p in settled_predictions(s, "price") if p.result in ("win", "loss", "push")]
+    w, l = sum(p.result == "win" for p in done), sum(p.result == "loss" for p in done)
+    units = sum(profit_units(p.result, p.price) for p in done)
+    return (f"Paper trial: {len(done)} of {TRIAL_PICKS} picks graded, {w}-{l} ({units:+.2f}u at 1u flat). "
+            "Not proven yet, so don't bet real money on these.")
+
+
+def send_pick_alert(s: Session, run_id: int, game_ids: list[str]) -> None:
+    """One message per pre-game run: its new price picks, or a plain statement that there are none."""
+    games = {g.id: g for g in s.execute(select(Game).where(Game.id.in_(game_ids)).order_by(Game.start_time)).scalars()}
+    if not games:
+        return
+    picks = [p for p in s.execute(select(Prediction).where(
+        Prediction.run_id == run_id, Prediction.published.is_(True), Prediction.game_id.in_(list(games)))
+        .order_by(Prediction.ev.desc())).scalars() if is_price_pick(p)]
+    slate = ", ".join(f"{g.away_team.abbr} @ {g.home_team.abbr} {_et(g.start_time)}" for g in games.values())
+    if picks:
+        title = f"Courtside AI — {len(picks)} price pick(s)"
+        lines = [_price_pick_line(p, s.get(Player, p.player_id), games[p.game_id]) for p in picks]
+        lines.append("\nSkip a pick if the price or line is now worse than shown.")
+    else:
+        title, lines = "Courtside AI — no picks", [f"No price mistakes found for {slate}."]
+    notify(s, f"price-picks-run-{run_id}", "digest", title, "\n".join([*lines, trial_line(s)]),
+           retry_until=min(g.start_time for g in games.values()))
+
+
 def build_digest(s: Session, day: dt.date, kind: str) -> tuple[str, str]:
     """kind: 'morning' | 'pretip'. Returns (title, body)."""
     games = {g.id: g for g in s.execute(select(Game).where(Game.game_date == day).order_by(Game.start_time)).scalars()}
@@ -61,6 +98,12 @@ def build_digest(s: Session, day: dt.date, kind: str) -> tuple[str, str]:
         return title, "No NBA games today."
     tip = min(g.start_time for g in games.values())
     lines.append(f"{len(games)} games · first tip {_et(tip)}")
+
+    if get_settings().pick_strategy == "price" and kind == "morning":
+        lines.append("Picks arrive about an hour before each game, when prices can be compared.")
+        lines.extend(_yesterday(s, day))
+        lines.extend(["", trial_line(s)])
+        return title, "\n".join(lines)
 
     mv = production_model(s)
     preds = s.execute(select(Prediction).where(Prediction.game_id.in_(list(games)),

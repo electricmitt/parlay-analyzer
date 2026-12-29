@@ -52,7 +52,7 @@ def grade_games(s: Session, games: list[Game]) -> dict[str, int]:
             p.result, p.actual, p.actual_minutes, p.settled_at = res, actual, mins, utcnow()
             p.error_tags = attribute_error(p, mins, actual, row, g)
             close = closing_snapshot(s, p, g)
-            if close is not None:
+            if close is not None and close.id != p.odds_snapshot_id:  # our own quote is not a closing price
                 p.closing_line = close.line
                 p.closing_price = close.over_price if p.side == "over" else close.under_price
             if p.status == "active":

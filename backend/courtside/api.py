@@ -413,7 +413,7 @@ def prediction_events(pid: int, s: Session = Depends(db)):
 
 # --------------------------------------------------------------------------- performance / models
 @app.get("/api/performance")
-def performance(record_type: str = Query("published", pattern="^(published|paper|withdrawn|real_money)$"),
+def performance(record_type: str = Query("published", pattern="^(price|published|paper|withdrawn|real_money)$"),
                 s: Session = Depends(db)):
     rep = performance_report(s, record_type)
     prod = learning.production_model(s)
@@ -422,7 +422,7 @@ def performance(record_type: str = Query("published", pattern="^(published|paper
 
 
 @app.get("/api/predictions/settled")
-def settled(record_type: str = Query("published", pattern="^(published|paper|withdrawn)$"),
+def settled(record_type: str = Query("published", pattern="^(price|published|paper|withdrawn)$"),
             limit: int = Query(500, ge=1, le=2000), s: Session = Depends(db)):
     """Projection vs actual for settled props. Record types are never mixed."""
     rows = [p for p in settled_predictions(s, record_type) if p.actual is not None][-limit:]

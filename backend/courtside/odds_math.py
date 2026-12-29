@@ -31,6 +31,15 @@ def prob_to_american(p: float) -> int:
     return decimal_to_american(1.0 / p)
 
 
+def lowest_fair_price(p: float) -> int:
+    """Worst whole-number American price that still does not lose on average at probability p."""
+    net = 1.0 / min(max(p, 1e-6), 1 - 1e-6) - 1.0
+    if net >= 1.0:
+        return math.ceil(net * 100 - 1e-9)
+    price = -math.floor(100 / net + 1e-9)
+    return 100 if price == -100 else price
+
+
 def no_vig_two_way(over_american: int, under_american: int) -> tuple[float, float]:
     """Remove the book margin multiplicatively (normalised implied probs)."""
     po, pu = implied_prob(over_american), implied_prob(under_american)

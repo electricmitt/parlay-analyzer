@@ -9,7 +9,8 @@ import datetime as dt
 import math
 import statistics
 from collections import defaultdict
-from dataclasses import dataclass, field
+from collections.abc import Collection
+from dataclasses import dataclass, field, replace
 
 import pandas as pd
 from sqlalchemy import select
@@ -23,9 +24,10 @@ from ..modeling.baseline import MARKET_LABELS, MARKETS, BaselineParams, build_fe
 from ..modeling import calibration as cal
 from ..modeling.data import load_history
 from ..odds_math import (
-    expected_value_with_push, implied_prob, kelly_fraction, no_vig_two_way, prob_to_american,
+    expected_value_with_push, implied_prob, kelly_fraction, lowest_fair_price, no_vig_two_way, prob_to_american,
 )
 from .ingest import injuries_fresh, latest_injuries, latest_odds, team_roster
+from .price_picks import PricePick, find_price_picks
 
 BLOCKING_INJURY = {"out", "doubtful", "suspension", "suspended"}
 UNCERTAIN_INJURY = {"questionable", "day-to-day", "game time decision", "gtd"}
@@ -183,11 +185,37 @@ def player_context(row: pd.Series, game: Game, injury, injuries_ok: bool, market
                              "injury_report_fresh": injuries_ok, "stats_source": "espn"}}
 
 
-def analyze_day(s: Session, day: dt.date, run: AnalysisRun, mv: ModelVersion, publish: bool = True) -> dict:
+def availability_reasons(injury, injuries_ok: bool) -> list[str]:
+    status = (injury.status if injury else "").lower()
+    if not injuries_ok:
+        return ["injury report is stale or unavailable — availability unverified"]
+    if status in BLOCKING_INJURY or status in UNCERTAIN_INJURY or status.startswith("questionable"):
+        return [f"availability uncertain ({injury.status})"]
+    return []
+
+
+def price_eval(e: PropEval, pick: PricePick, injury, injuries_ok: bool) -> PropEval:
+    """Replace the model's estimate with the other books' fair price. Flat stakes, so no Kelly size."""
+    reasons = availability_reasons(injury, injuries_ok)
+    floor = lowest_fair_price(pick.fair_prob)
+    why = (f"{pick.other_books} other books price this at {pick.fair_prob:.1%} fair; "
+           f"{e.snapshot.book} pays {pick.price:+d}, worth it down to {floor:+d}")
+    return replace(e, p_win=pick.fair_prob, ev=pick.ev, fair=prob_to_american(pick.fair_prob), kelly_units=0.0,
+                   eligible=not reasons, reasons=reasons, factors=[why] + e.factors,
+                   data_quality={**e.data_quality, "strategy": "price", "min_price": floor,
+                                 "other_books": pick.other_books, "model_prob": round(e.p_win, 4)})
+
+
+def analyze_day(s: Session, day: dt.date, run: AnalysisRun, mv: ModelVersion, publish: bool = True,
+                publish_game_ids: Collection[str] | None = None,
+                only_game_ids: Collection[str] | None = None) -> dict:
+    """`only_game_ids` limits the analysis, `publish_game_ids` limits new picks (None = every game)."""
     st = get_settings()
+    by_price = st.pick_strategy == "price"
     now = utcnow()
     games = [g for g in s.execute(select(Game).where(Game.game_date == day)).scalars()
-             if g.start_time > now and g.status == "STATUS_SCHEDULED"]
+             if g.start_time > now and g.status == "STATUS_SCHEDULED"
+             and (only_game_ids is None or g.id in only_game_ids)]
     summary = {"games": len(games), "projections": 0, "props_evaluated": 0, "eligible": 0,
                "recommended": 0, "withdrawn": 0, "kept_unverified": 0, "pass_games": []}
     if not games:
@@ -222,6 +250,7 @@ def analyze_day(s: Session, day: dt.date, run: AnalysisRun, mv: ModelVersion, pu
     game_ids = [g.id for g in games]
     snaps = [sn for sn in latest_odds(s, game_ids) if sn.market in MARKETS]
     cons = consensus_novig(snaps)
+    price_picks = find_price_picks(snaps, now, st.max_odds_age_min) if by_price else {}
     # previous active predictions for these (not yet started) games get superseded/withdrawn
     prev_active = s.execute(select(Prediction).where(Prediction.game_id.in_(game_ids),
                                                      Prediction.status == "active")).scalars().all()
@@ -247,13 +276,24 @@ def analyze_day(s: Session, day: dt.date, run: AnalysisRun, mv: ModelVersion, pu
                  if (e := evaluate_prop(sn, side, p_over, p_under, p_push,
                                         cons.get((sn.game_id, sn.player_id, sn.market, sn.line)), ctx))]
         if evals:  # one prediction per (player, market, book): the better side
-            cands.append((sn, max(evals, key=lambda e: e.ev), sim, summarize(draws)))
+            chosen = max(evals, key=lambda e: e.ev)
+            if by_price:
+                pick = price_picks.get((sn.game_id, sn.player_id, sn.market))
+                if pick is not None and pick.snapshot.id == sn.id:
+                    chosen = price_eval(next(e for e in evals if e.side == pick.side), pick, sim["injury"], inj_ok)
+                else:
+                    chosen = replace(chosen, eligible=False, kelly_units=0.0,
+                                     reasons=chosen.reasons + ["price does not beat the other books"])
+            cands.append((sn, chosen, sim, summarize(draws)))
 
     # Publish: per (player, market, side) the best eligible book (ties -> preferred book).
     # Decided before insert because predictions are immutable once written.
+    already_up = {(p.game_id, p.player_id, p.market) for p in prev_active if p.published} if by_price else set()
     best_by_prop: dict[tuple, int] = {}
     for i, (sn, e, _, _) in enumerate(cands):
-        if not e.eligible:
+        if not e.eligible or (sn.game_id, sn.player_id, sn.market) in already_up:
+            continue
+        if publish_game_ids is not None and sn.game_id not in publish_game_ids:
             continue
         k = (sn.game_id, sn.player_id, sn.market, e.side)
         j = best_by_prop.get(k)
@@ -296,6 +336,8 @@ def analyze_day(s: Session, day: dt.date, run: AnalysisRun, mv: ModelVersion, pu
         return status not in UNCERTAIN_INJURY and not status.startswith("questionable")
 
     for p in prev_active:
+        if by_price and p.published and availability_ok(p):
+            continue  # a price is expected to move after we flag it; only player news withdraws a pick
         if p.published and (p.game_id, p.player_id, p.market, p.side) not in best_by_prop:
             if p.game_id not in fresh_games and availability_ok(p):
                 s.add(PredictionEvent(prediction_id=p.id, event="unverified",
@@ -304,7 +346,8 @@ def analyze_day(s: Session, day: dt.date, run: AnalysisRun, mv: ModelVersion, pu
                 continue
             p.status = "withdrawn"
             s.add(PredictionEvent(prediction_id=p.id, event="withdrawn",
-                                  detail={"by_run": run.id, "reason": "no longer meets eligibility filters"}))
+                                  detail={"by_run": run.id, "reason": "player availability changed" if by_price
+                                          else "no longer meets eligibility filters"}))
             summary["withdrawn"] += 1
             summary.setdefault("_withdrawn_ids", []).append(p.id)
         else:

@@ -28,9 +28,13 @@ class Settings(BaseSettings):
     preferred_book: str = "hardrockbet"
     # Which scheduled runs pull fresh odds (morning, afternoon, pregame, pretip). Runs not
     # listed are not scheduled at all: re-analysing on old odds would only mark picks stale.
-    odds_fetch_runs: str = "morning,afternoon,pregame,pretip"
+    odds_fetch_runs: str = "pregame"
     # Stop pulling odds when the monthly balance would drop below this many credits.
     odds_api_min_credits: int = 0
+
+    # What chooses published picks: "price" = a book paying more than the other books' fair price;
+    # "model" = the projection model's own estimated edge (lost to the market in Nov-Dec 2026).
+    pick_strategy: str = "price"
 
     # --- Eligibility filters (initial defaults; tune via walk-forward only) ---
     min_ev: float = 0.03                 # minimum EV per unit staked

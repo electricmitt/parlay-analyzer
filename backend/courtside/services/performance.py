@@ -14,6 +14,7 @@ from ..config import ET
 from ..models import ManualBet, ModelVersion, Prediction
 from ..modeling.evaluate import brier, calibration_table, log_loss
 from ..odds_math import implied_prob, profit_units
+from .price_picks import is_price_pick
 
 
 def _et_date(p: Prediction) -> dt.date:
@@ -29,6 +30,9 @@ def settled_predictions(s: Session, record_type: str) -> list[Prediction]:
         q = q.where(Prediction.published.is_(True), Prediction.status == "withdrawn")
     elif record_type == "paper":
         q = q.where(Prediction.status.in_(["locked", "active"]))
+    elif record_type == "price":
+        q = q.where(Prediction.published.is_(True), Prediction.status.in_(["locked", "active"]))
+        return [p for p in s.execute(q).scalars() if is_price_pick(p)]
     return list(s.execute(q).scalars())
 
 
@@ -59,7 +63,11 @@ def _block(preds: list[Prediction]) -> dict:
             out["brier_market"] = brier(mp, my)
         out["calibration"] = calibration_table(pm, y, bins=5)
     clv = [c for p in graded if (c := clv_of(p)) is not None]
-    out["avg_clv"] = float(np.mean(clv)) if clv else None
+    beat = [b for p in graded if (b := beat_close(p)) is not None]
+    # Older picks were compared with their own quote, so "no movement anywhere" means "not measured".
+    out["avg_clv"] = float(np.mean(clv)) if clv and beat else None
+    out["close_measured"] = len(beat)
+    out["beat_close_rate"] = float(np.mean(beat)) if beat else None
     return out
 
 
@@ -72,6 +80,15 @@ def clv_of(p: Prediction) -> float | None:
     if p.closing_price is None or p.closing_line != p.line:
         return None
     return implied_prob(p.closing_price) - implied_prob(p.price)
+
+
+def beat_close(p) -> bool | None:
+    """Did the same book's last line/price move our way? None when unmeasured or unchanged."""
+    if p.closing_line is not None and p.closing_line != p.line:
+        return (p.closing_line > p.line) == (p.side == "over")
+    if p.closing_price is None or p.closing_price == p.price:
+        return None
+    return implied_prob(p.closing_price) > implied_prob(p.price)
 
 
 def _max_drawdown(pnl: list[float]) -> float:

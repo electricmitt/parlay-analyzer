@@ -1,6 +1,8 @@
 """Daily autonomous workflow (America/New_York).
 
   09:00  morning analysis (schedule, stats, injuries, odds, projections) -> morning digest
+  PICK_STRATEGY=price: ~60 min before each game -> picks; ~15 min before -> closing prices
+  PICK_STRATEGY=model:
   ~T-30  before the FIRST game: refresh analysis -> pre-tip digest (PRETIP_DIGEST_MINUTES)
   13:00  afternoon analysis (refresh injuries/odds, recompute, preliminary picks)
   every 5 min  pre-game check: re-run analysis ~60 and ~15 min before each tip-off
@@ -44,7 +46,62 @@ def due_pregame_windows(games: list[Game], now: dt.datetime, done: set[str]) -> 
     return due
 
 
+def due_price_checks(games: list[Game], now: dt.datetime, done: set[str]) -> tuple[list[str], list[str]]:
+    """(games due for picks, games due for a closing price). Wide windows, so a failed run is retried."""
+    picks, closes = [], []
+    for g in games:
+        if g.status != "STATUS_SCHEDULED":
+            continue
+        mins = (g.start_time - now).total_seconds() / 60
+        if 20 <= mins <= 65 and f"{g.id}:picks" not in done:
+            picks.append(g.id)
+        elif 3 <= mins <= 17 and f"{g.id}:close" not in done:
+            closes.append(g.id)
+    return picks, closes
+
+
+def _odds_run_ok(res: dict) -> bool:
+    odds = res.get("steps", {}).get("odds")
+    if res.get("error") or (isinstance(odds, str) and odds.startswith("error")):
+        return False
+    return not (isinstance(odds, dict) and odds.get("failed_events") and not odds.get("events"))
+
+
+def _price_tick() -> None:
+    from .digest import send_pick_alert
+    now = utcnow()
+    with session_scope() as s:
+        games = s.execute(select(Game).where(Game.game_date == today_et())).scalars().all()
+        done = {r.detail.get("key") for r in s.execute(
+            select(AuditLog).where(AuditLog.action == "price_check",
+                                   AuditLog.at >= now - dt.timedelta(hours=18))).scalars()}
+        picks, closes = due_price_checks(games, now, done)
+    for kind, ids in (("picks", picks), ("close", closes)):
+        if not ids:
+            continue
+        log.info("%s run for %s", kind, ids)
+        res = run_analysis(run_type=f"pregame_{kind}", odds_game_ids=ids,
+                           publish_game_ids=ids if kind == "picks" else [])
+        if not _odds_run_ok(res):
+            log.warning("%s run failed; it is retried while the window is open", kind)
+            continue
+        with session_scope() as s:
+            for gid in ids:
+                audit(s, "scheduler", "price_check", key=f"{gid}:{kind}")
+            if kind == "picks":
+                send_pick_alert(s, res["run_id"], ids)
+
+
+def retry_tick() -> None:
+    from .notify import retry_failed
+    with session_scope() as s:
+        retry_failed(s)
+
+
 def pregame_tick() -> None:
+    from ..config import get_settings
+    if get_settings().pick_strategy == "price":
+        return _price_tick()
     now = utcnow()
     with session_scope() as s:
         games = s.execute(select(Game).where(Game.game_date == today_et())).scalars().all()
@@ -139,9 +196,12 @@ def build_scheduler(sched_cls=BlockingScheduler):
     if "afternoon" in runs:
         sch.add_job(lambda: run_analysis(run_type="afternoon"), "cron", hour=13, minute=0, id="afternoon",
                     misfire_grace_time=3600, coalesce=True)
-    if "pregame" in runs:
-        sch.add_job(pregame_tick, "cron", minute="*/5", hour="11-23", id="pregame", coalesce=True, max_instances=1)
-    sch.add_job(pretip_tick, "cron", minute="*/5", hour="10-23", id="pretip_digest", coalesce=True, max_instances=1)
+    by_price = get_settings().pick_strategy == "price"
+    if by_price or "pregame" in runs:
+        sch.add_job(pregame_tick, "cron", minute="*/5", hour="10-23", id="pregame", coalesce=True, max_instances=1)
+    if not by_price:
+        sch.add_job(pretip_tick, "cron", minute="*/5", hour="10-23", id="pretip_digest", coalesce=True, max_instances=1)
+    sch.add_job(retry_tick, "interval", minutes=5, id="telegram_retry", coalesce=True, max_instances=1)
     sch.add_job(run_grading, "cron", hour="22,23,0,1,2", minute="*/30", id="grading_night", coalesce=True)
     sch.add_job(run_grading, "cron", hour=9, minute=30, id="grading_morning", coalesce=True,
                 misfire_grace_time=6 * 3600)

@@ -46,7 +46,7 @@ export function PickCard({ p, recent }: { p: Pred; recent?: number[] }) {
       <div className="num mt-0.5 text-xs text-ink-2">{bookName(p.book)} {odds(p.price)} · odds as of {fmtClock(p.odds_fetched_at)}</div>
 
       <div className="mt-3 grid grid-cols-3 gap-2">
-        <Figure label="Model win prob" value={pct(p.model_prob, 1)} />
+        <Figure label="Est. win prob" value={pct(p.model_prob, 1)} />
         <Figure label="Implied by price" value={pct(p.implied_prob, 1)} />
         <Figure label="Fair price" value={odds(p.fair_odds)} />
       </div>
