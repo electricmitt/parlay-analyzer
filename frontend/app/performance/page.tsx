@@ -21,7 +21,8 @@ type Perf = {
 };
 
 const TYPES = [
-  ["price", "Current picks"],
+  ["price", "Best value"],
+  ["likely", "Likeliest winners"],
   ["published", "All published picks"],
   ["paper", "Paper (all evaluated props)"],
   ["withdrawn", "Withdrawn picks"],

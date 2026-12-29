@@ -15,7 +15,7 @@ from courtside.services.digest import build_digest, send_pick_alert
 from courtside.services.grading import grade_games
 from courtside.services.ingest import et_date
 from courtside.services.performance import beat_close, performance_report
-from courtside.services.price_picks import find_likely_picks, find_price_picks
+from courtside.services.price_picks import PricePick, find_likely_picks, find_price_picks, likely_plus_value
 
 from .conftest import add_injury_snapshot, add_odds, add_production_model, add_today_game, make_league
 
@@ -92,7 +92,7 @@ def test_publishes_price_pick_even_if_the_model_disagrees(slate):
     p, = _published(slate.s)
     assert (p.book, p.side, p.price, p.status) == ("fanduel", "over", 110, "active")
     assert p.model_prob == pytest.approx(0.5) and p.ev == pytest.approx(0.05)
-    assert p.data_quality["strategy"] == "price" and p.data_quality["min_price"] == 100
+    assert p.data_quality["strategies"] == ["price"] and p.data_quality["min_price"] == 100
 
 
 def test_model_edges_alone_are_not_published(slate):
@@ -183,6 +183,39 @@ def test_likely_alert_shows_chance_and_break_even(likely):
     send_pick_alert(likely.s, 1, [likely.g.id])
     body = likely.s.execute(select(Notification).where(Notification.kind == "digest")).scalars().one().body
     assert "Test Player 101 OVER 20.5" in body and "59% to win" in body and "needs 62% to break even" in body
+
+
+def test_price_mistake_is_added_to_the_two_likeliest_and_marked(likely):
+    for player, over, under in (("101", -160, 130), ("102", 130, -160)):
+        _three_books(likely, player, over, under)
+    _mistake(likely, line=20.5)  # player 100: about 50% to win, so never among the likeliest
+    assert likely.run()["recommended"] == 3
+    got = {p.player_id: p.data_quality["strategies"] for p in _published(likely.s)}
+    assert got == {"100": ["price"], "101": ["likely"], "102": ["likely"]}
+    send_pick_alert(likely.s, 1, [likely.g.id])
+    n = likely.s.execute(select(Notification).where(Notification.kind == "digest")).scalars().one()
+    assert "3 pick(s), 1 best value" in n.title and n.body.startswith("⭐ BEST VALUE: Test Player 100 OVER 20.5")
+    assert "best value: 0 of 200" in n.body and "likeliest: 0 of 200" in n.body
+    likely.run()
+    assert len(_published(likely.s)) == 3
+
+
+def test_a_pick_that_is_both_counts_once_and_in_both_records(likely):
+    for book, over, under in (("fanduel", -105, -115), ("draftkings", -130, 105), ("betmgm", -130, 105)):
+        add_odds(likely.s, likely.g.id, "100", 20.5, over, under, book=book)
+    likely.run()
+    p, = _published(likely.s)
+    assert p.data_quality["strategies"] == ["price", "likely"] and p.side == "over"
+    _finish(likely, 50)
+    assert [performance_report(likely.s, k)["overall"]["n"] for k in ("price", "likely")] == [1, 1]
+
+
+def test_never_both_sides_of_one_player():
+    def pick(side, kind):
+        return PricePick(SimpleNamespace(id=1), side, 100, 0.55, 0.01, 3, (kind,))
+    a, b = ("g", "1", "pts"), ("g", "2", "pts")
+    out = likely_plus_value({a: pick("over", "likely"), b: pick("over", "likely")}, {a: pick("under", "price")}, {})
+    assert (out[a].side, out[a].strategies, out[b].strategies) == ("under", ("price",), ("likely",))
 
 
 # ------------------------------------------------------------------ alerts and scorekeeping

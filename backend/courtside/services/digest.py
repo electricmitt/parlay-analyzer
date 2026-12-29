@@ -15,7 +15,7 @@ from ..odds_math import implied_prob, profit_units
 from .learning import production_model
 from .notify import notify
 from .performance import settled_predictions
-from .price_picks import MARKET_STRATEGIES, TRIAL_PICKS, is_market_pick, pick_strategy_of
+from .price_picks import MARKET_STRATEGIES, TRIAL_PICKS, pick_strategies
 
 BOOK_NAMES = {"hardrockbet": "Hard Rock", "hardrockbet_fl": "Hard Rock", "draftkings": "DraftKings",
               "fanduel": "FanDuel", "betmgm": "BetMGM", "williamhill_us": "Caesars"}
@@ -55,24 +55,30 @@ def _pick_line(p: Prediction, player: Player, game: Game) -> str:
 
 def _price_pick_line(p: Prediction, player: Player, game: Game) -> str:
     dq = p.data_quality
-    if pick_strategy_of(p) == "likely":
+    if "price" not in pick_strategies(p):
         return (f"• {player.name} {p.side.upper()} {p.line:g} {MARKET_LABELS.get(p.market, p.market)}\n"
                 f"  {p.model_prob:.0%} to win | best at {BOOK_NAMES.get(p.book, p.book)} {_price(p.price)} "
                 f"(needs {implied_prob(p.price):.0%} to break even)\n"
                 f"  {game.away_team.abbr} @ {game.home_team.abbr} {_et(game.start_time)} | "
                 f"odds as of {_et(p.odds_fetched_at)}")
-    return (f"• {player.name} {p.side.upper()} {p.line:g} {MARKET_LABELS.get(p.market, p.market)}\n"
-            f"  {BOOK_NAMES.get(p.book, p.book)} {_price(p.price)} | worth it down to {_price(dq['min_price'])}\n"
-            f"  fair {_price(p.fair_odds)} from {dq['other_books']} other books | edge {p.ev:+.1%} | "
+    return (f"⭐ BEST VALUE: {player.name} {p.side.upper()} {p.line:g} {MARKET_LABELS.get(p.market, p.market)}\n"
+            f"  {p.model_prob:.0%} to win | {BOOK_NAMES.get(p.book, p.book)} {_price(p.price)}, "
+            f"worth it down to {_price(dq['min_price'])}\n"
+            f"  edge {p.ev:+.1%} vs {dq['other_books']} other books | "
             f"{game.away_team.abbr} @ {game.home_team.abbr} {_et(game.start_time)} | odds as of {_et(p.odds_fetched_at)}")
 
 
 def trial_line(s: Session) -> str:
-    done = [p for p in settled_predictions(s, "price") if p.result in ("win", "loss", "push")]
-    w, l = sum(p.result == "win" for p in done), sum(p.result == "loss" for p in done)
-    units = sum(profit_units(p.result, p.price) for p in done)
-    return (f"Paper trial: {len(done)} of {TRIAL_PICKS} picks graded, {w}-{l} ({units:+.2f}u at 1u flat). "
-            "Not proven yet, so don't bet real money on these.")
+    """Running paper record. Best-value and likeliest picks are scored separately."""
+    out = []
+    for kind, label in (("price", "best value"), ("likely", "likeliest")):
+        if kind == "likely" and get_settings().pick_strategy != "likely":
+            continue
+        done = [p for p in settled_predictions(s, kind) if p.result in ("win", "loss", "push")]
+        w, l = sum(p.result == "win" for p in done), sum(p.result == "loss" for p in done)
+        units = sum(profit_units(p.result, p.price) for p in done)
+        out.append(f"Paper trial, {label}: {len(done)} of {TRIAL_PICKS} graded, {w}-{l} ({units:+.2f}u at 1u flat)")
+    return "\n".join([*out, "Not proven yet, so don't bet real money on these."])
 
 
 def send_pick_alert(s: Session, run_id: int, game_ids: list[str]) -> None:
@@ -82,13 +88,14 @@ def send_pick_alert(s: Session, run_id: int, game_ids: list[str]) -> None:
         return
     picks = [p for p in s.execute(select(Prediction).where(
         Prediction.run_id == run_id, Prediction.published.is_(True), Prediction.game_id.in_(list(games)))
-        .order_by(Prediction.model_prob.desc())).scalars() if is_market_pick(p)]
-    picks.sort(key=lambda p: (games[p.game_id].start_time, p.game_id))
+        .order_by(Prediction.model_prob.desc())).scalars() if pick_strategies(p)]
+    picks.sort(key=lambda p: (games[p.game_id].start_time, p.game_id, "price" not in pick_strategies(p)))
+    value = sum("price" in pick_strategies(p) for p in picks)
     slate = ", ".join(f"{g.away_team.abbr} @ {g.home_team.abbr} {_et(g.start_time)}" for g in games.values())
     none_found = ("No price mistakes found" if get_settings().pick_strategy == "price"
                   else "Not enough sportsbook prices to rank players")
     if picks:
-        title = f"Courtside AI — {len(picks)} pick(s)"
+        title = f"Courtside AI — {len(picks)} pick(s), {value} best value"
         lines = [_price_pick_line(p, s.get(Player, p.player_id), games[p.game_id]) for p in picks]
         lines.append("\nSkip a pick if the price or line is now worse than shown.")
     else:

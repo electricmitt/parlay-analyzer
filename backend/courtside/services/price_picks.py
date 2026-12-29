@@ -1,6 +1,7 @@
 """Picks that come from the betting market itself, not from the projection model.
 
-* PICK_STRATEGY=likely: the players most likely to win in each game, using every book's line and price.
+* PICK_STRATEGY=likely: the players most likely to win in each game, using every book's line and price,
+  plus every price mistake, marked as best value.
 * PICK_STRATEGY=price: a book paying more than the other books' own prices say is fair.
 
 The price rule is locked while it is being proven on new games (see
@@ -10,7 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from statistics import NormalDist
 from typing import Any, Iterable
 
@@ -34,15 +35,12 @@ class PricePick:
     fair_prob: float  # mean no-vig probability of the other books at the same line
     ev: float
     other_books: int
-    strategy: str = "price"
+    strategies: tuple[str, ...] = ("price",)
 
 
-def pick_strategy_of(pred) -> str | None:
-    return (pred.data_quality or {}).get("strategy")
-
-
-def is_market_pick(pred) -> bool:
-    return pick_strategy_of(pred) in MARKET_STRATEGIES
+def pick_strategies(pred) -> list[str]:
+    """Why a stored pick was chosen: ["price"], ["likely"] or both. Empty for model picks."""
+    return (pred.data_quality or {}).get("strategies", [])
 
 
 def find_likely_picks(snaps: Iterable, now: dt.datetime, max_age_min: float) -> dict[tuple, PricePick]:
@@ -66,9 +64,18 @@ def find_likely_picks(snaps: Iterable, now: dt.datetime, max_age_min: float) -> 
         for sn, sd in zip(quotes, sds):
             p_over = norm.cdf((expected - sn.line) / sd)
             for side, price, p in (("over", sn.over_price, p_over), ("under", sn.under_price, 1 - p_over)):
-                options.append(PricePick(sn, side, price, p, p * american_to_decimal(price) - 1, len(quotes), "likely"))
+                options.append(PricePick(sn, side, price, p, p * american_to_decimal(price) - 1, len(quotes), ("likely",)))
         out[key] = max(options, key=lambda o: (round(o.fair_prob, 6), o.ev))
     return out
+
+
+def likely_plus_value(likely: dict[tuple, PricePick], value: dict[tuple, PricePick],
+                      already: dict[str, int]) -> dict[tuple, PricePick]:
+    """The likeliest picks per game plus every price mistake. Never both sides of one player."""
+    agree = {k: v for k, v in likely.items() if k not in value or value[k].side == v.side}
+    top = top_per_game(agree, already)
+    both = {k: replace(v, strategies=("price", "likely")) if k in top else v for k, v in value.items()}
+    return {**top, **both}
 
 
 def top_per_game(picks: dict[tuple, PricePick], already: dict[str, int]) -> dict[tuple, PricePick]:
