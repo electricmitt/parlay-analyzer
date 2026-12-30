@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import html
 import logging
 
 import httpx
@@ -76,6 +77,12 @@ def split_message(text: str, limit: int = TELEGRAM_LIMIT) -> list[str]:
     return chunks
 
 
+def to_html(text: str) -> str:
+    """Telegram HTML: game headings in bold, everything else escaped as plain text."""
+    return "\n".join(f"<b>{html.escape(ln, quote=False)}</b>" if ln.startswith("🏀") else html.escape(ln, quote=False)
+                     for ln in text.split("\n"))
+
+
 def send_telegram(text: str) -> bool:
     st = get_settings()
     if not (st.telegram_bot_token and st.telegram_chat_id):
@@ -84,7 +91,7 @@ def send_telegram(text: str) -> bool:
     for chunk in split_message(text):
         try:
             r = httpx.post(f"https://api.telegram.org/bot{st.telegram_bot_token}/sendMessage",
-                           json={"chat_id": st.telegram_chat_id, "text": chunk,
+                           json={"chat_id": st.telegram_chat_id, "text": to_html(chunk), "parse_mode": "HTML",
                                  "disable_web_page_preview": True}, timeout=15)
             if r.status_code >= 300:
                 log.warning("telegram delivery failed: HTTP %s %s", r.status_code, r.text[:200])

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from ..config import ET, get_settings
 from ..models import Game, Notification, OddsSnapshot, Player, Prediction, utcnow
 from ..modeling.baseline import MARKET_LABELS
-from ..odds_math import implied_prob, profit_units
+from ..odds_math import profit_units
 from .learning import production_model
 from .notify import notify
 from .performance import settled_predictions
@@ -53,54 +53,54 @@ def _pick_line(p: Prediction, player: Player, game: Game) -> str:
             f"{game.away_team.abbr} @ {game.home_team.abbr} {_et(game.start_time)} | odds as of {_et(p.odds_fetched_at)}")
 
 
-def _price_pick_line(p: Prediction, player: Player, game: Game) -> str:
-    dq = p.data_quality
-    if "price" not in pick_strategies(p):
-        return (f"• {player.name} {p.side.upper()} {p.line:g} {MARKET_LABELS.get(p.market, p.market)}\n"
-                f"  {p.model_prob:.0%} to win | best at {BOOK_NAMES.get(p.book, p.book)} {_price(p.price)} "
-                f"(needs {implied_prob(p.price):.0%} to break even)\n"
-                f"  {game.away_team.abbr} @ {game.home_team.abbr} {_et(game.start_time)} | "
-                f"odds as of {_et(p.odds_fetched_at)}")
-    return (f"⭐ BEST VALUE: {player.name} {p.side.upper()} {p.line:g} {MARKET_LABELS.get(p.market, p.market)}\n"
-            f"  {p.model_prob:.0%} to win | {BOOK_NAMES.get(p.book, p.book)} {_price(p.price)}, "
-            f"worth it down to {_price(dq['min_price'])}\n"
-            f"  edge {p.ev:+.1%} vs {dq['other_books']} other books | "
-            f"{game.away_team.abbr} @ {game.home_team.abbr} {_et(game.start_time)} | odds as of {_et(p.odds_fetched_at)}")
+def _price_pick_line(p: Prediction, player: Player) -> str:
+    value = "price" in pick_strategies(p)
+    floor = f" (take {_price(p.data_quality['min_price'])} or better)" if value else ""
+    return (f"{'⭐' if value else '•'} {player.name} {p.side.upper()} {p.line:g} "
+            f"{MARKET_LABELS.get(p.market, p.market).lower()}\n"
+            f"    {p.model_prob:.0%} · {BOOK_NAMES.get(p.book, p.book)} {_price(p.price)}{floor}")
 
 
 def trial_line(s: Session) -> str:
     """Running paper record. Best-value and likeliest picks are scored separately."""
-    out = []
-    for kind, label in (("price", "best value"), ("likely", "likeliest")):
+    out = ["Paper record"]
+    for kind, label in (("price", "⭐ Best value"), ("likely", "• Likeliest")):
         if kind == "likely" and get_settings().pick_strategy != "likely":
             continue
         done = [p for p in settled_predictions(s, kind) if p.result in ("win", "loss", "push")]
         w, l = sum(p.result == "win" for p in done), sum(p.result == "loss" for p in done)
         units = sum(profit_units(p.result, p.price) for p in done)
-        out.append(f"Paper trial, {label}: {len(done)} of {TRIAL_PICKS} graded, {w}-{l} ({units:+.2f}u at 1u flat)")
-    return "\n".join([*out, "Not proven yet, so don't bet real money on these."])
+        out.append(f"{label}: {w}-{l}, {units:+.1f}u ({len(done)} of {TRIAL_PICKS})")
+    return "\n".join([*out, "Not proven yet, so no real money."])
 
 
 def send_pick_alert(s: Session, run_id: int, game_ids: list[str]) -> None:
-    """One message per pre-game run: its new price picks, or a plain statement that there are none."""
-    games = {g.id: g for g in s.execute(select(Game).where(Game.id.in_(game_ids)).order_by(Game.start_time)).scalars()}
+    """One message per pre-game run: its new picks grouped by game, or a plain statement that there are none."""
+    games = {g.id: g for g in s.execute(select(Game).where(Game.id.in_(game_ids))
+                                        .order_by(Game.start_time, Game.id)).scalars()}
     if not games:
         return
     picks = [p for p in s.execute(select(Prediction).where(
         Prediction.run_id == run_id, Prediction.published.is_(True), Prediction.game_id.in_(list(games)))
         .order_by(Prediction.model_prob.desc())).scalars() if pick_strategies(p)]
-    picks.sort(key=lambda p: (games[p.game_id].start_time, p.game_id, "price" not in pick_strategies(p)))
+    picks.sort(key=lambda p: "price" not in pick_strategies(p))  # best value first within each game
     value = sum("price" in pick_strategies(p) for p in picks)
-    slate = ", ".join(f"{g.away_team.abbr} @ {g.home_team.abbr} {_et(g.start_time)}" for g in games.values())
-    none_found = ("No price mistakes found" if get_settings().pick_strategy == "price"
-                  else "Not enough sportsbook prices to rank players")
+    matchup = {gid: f"{g.away_team.abbr} @ {g.home_team.abbr} · {_et(g.start_time)}" for gid, g in games.items()}
+    lines: list[str] = []
     if picks:
-        title = f"Courtside AI — {len(picks)} pick(s), {value} best value"
-        lines = [_price_pick_line(p, s.get(Player, p.player_id), games[p.game_id]) for p in picks]
-        lines.append("\nSkip a pick if the price or line is now worse than shown.")
+        title = f"{len(picks)} pick{'s' if len(picks) != 1 else ''}" + (f" · {value} best value ⭐" if value else "")
+        for gid in games:
+            mine = [_price_pick_line(p, s.get(Player, p.player_id)) for p in picks if p.game_id == gid]
+            if mine:
+                lines += [f"🏀 {matchup[gid]}", *mine, ""]
+        legend = "% = chance to win" + (" · ⭐ = pays more than it should" if value else "")
+        lines += [legend, f"Prices from {_et(max(p.odds_fetched_at for p in picks))}. Skip if the line or price got worse."]
     else:
-        title, lines = "Courtside AI — no picks", [f"{none_found} for {slate}."]
-    notify(s, f"price-picks-run-{run_id}", "digest", title, "\n".join([*lines, trial_line(s)]),
+        title = "No picks"
+        lines += [f"🏀 {m}" for m in matchup.values()]
+        lines.append("No price mistakes found." if get_settings().pick_strategy == "price"
+                     else "Not enough sportsbook prices to rank players.")
+    notify(s, f"price-picks-run-{run_id}", "digest", title, "\n".join([*lines, "", trial_line(s)]),
            retry_until=min(g.start_time for g in games.values()))
 
 

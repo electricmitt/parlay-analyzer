@@ -177,12 +177,12 @@ def test_likely_skips_injured_players_for_the_next_best(likely):
     assert {p.player_id for p in _published(likely.s)} == {"100", "102"}
 
 
-def test_likely_alert_shows_chance_and_break_even(likely):
+def test_likely_alert_shows_chance_and_price(likely):
     _three_books(likely, "101", -160, 130)
     likely.run()
     send_pick_alert(likely.s, 1, [likely.g.id])
     body = likely.s.execute(select(Notification).where(Notification.kind == "digest")).scalars().one().body
-    assert "Test Player 101 OVER 20.5" in body and "59% to win" in body and "needs 62% to break even" in body
+    assert "• Test Player 101 OVER 20.5 points\n    59% · " in body and " -160" in body and "⭐ =" not in body
 
 
 def test_price_mistake_is_added_to_the_two_likeliest_and_marked(likely):
@@ -194,8 +194,9 @@ def test_price_mistake_is_added_to_the_two_likeliest_and_marked(likely):
     assert got == {"100": ["price"], "101": ["likely"], "102": ["likely"]}
     send_pick_alert(likely.s, 1, [likely.g.id])
     n = likely.s.execute(select(Notification).where(Notification.kind == "digest")).scalars().one()
-    assert "3 pick(s), 1 best value" in n.title and n.body.startswith("⭐ BEST VALUE: Test Player 100 OVER 20.5")
-    assert "best value: 0 of 200" in n.body and "likeliest: 0 of 200" in n.body
+    assert n.title == "3 picks · 1 best value ⭐" and n.body.count("🏀") == 1
+    assert n.body.split("\n")[1].startswith("⭐ Test Player 100 OVER 20.5")
+    assert "⭐ Best value: 0-0" in n.body and "• Likeliest: 0-0" in n.body
     likely.run()
     assert len(_published(likely.s)) == 3
 
@@ -224,14 +225,14 @@ def test_alert_shows_price_floor_and_paper_status(slate, monkeypatch):
     slate.run()
     send_pick_alert(slate.s, 1, [slate.g.id])
     n = slate.s.execute(select(Notification).where(Notification.kind == "digest")).scalars().one()
-    assert "Test Player 100 OVER 40.5" in n.body and "FanDuel +110" in n.body
-    assert "worth it down to +100" in n.body and "0 of 200" in n.body
+    assert "⭐ Test Player 100 OVER 40.5 points\n    50% · FanDuel +110 (take +100 or better)" in n.body
+    assert n.title == "1 pick · 1 best value ⭐" and "0 of 200" in n.body
 
 
 def test_alert_says_when_there_is_nothing(slate):
     send_pick_alert(slate.s, 1, [slate.g.id])
     n = slate.s.execute(select(Notification).where(Notification.kind == "digest")).scalars().one()
-    assert "No price mistakes" in n.body
+    assert "No price mistakes" in n.body and n.title == "No picks"
 
 
 def test_morning_digest_says_when_picks_arrive(slate):
@@ -288,6 +289,10 @@ def test_failed_message_is_retried_once_telegram_is_back(session, telegram):
     telegram.up = True
     assert notify_mod.retry_failed(session) == 1 and n.delivered["telegram"] is True
     assert notify_mod.retry_failed(session) == 0 and len(telegram.sent) == 1
+
+
+def test_telegram_text_is_escaped_and_only_games_are_bold():
+    assert notify_mod.to_html("🏀 A @ B\n• X <3 & Y") == "<b>🏀 A @ B</b>\n• X &lt;3 &amp; Y"
 
 
 def test_expired_and_pre_existing_failures_are_not_resent(session, telegram):

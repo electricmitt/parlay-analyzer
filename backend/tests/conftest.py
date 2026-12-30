@@ -70,7 +70,11 @@ def make_league(s, days: int = 40, today: dt.date | None = None, seed: int = 1):
 
 
 def add_today_game(s, today: dt.date, hours_from_now: float = 5.0) -> Game:
-    g = Game(id="today1", game_date=today, start_time=utcnow() + dt.timedelta(hours=hours_from_now), season=2027,
+    from courtside.config import ET
+    midnight = dt.datetime.combine(today + dt.timedelta(days=1), dt.time(), ET).astimezone(dt.timezone.utc)
+    # stay on today's ET date, so the suite also passes in the evening
+    start = min(utcnow() + dt.timedelta(hours=hours_from_now), midnight.replace(tzinfo=None) - dt.timedelta(seconds=1))
+    g = Game(id="today1", game_date=today, start_time=start, season=2027,
              season_type=2, home_team_id="1", away_team_id="2", status="STATUS_SCHEDULED")
     s.add(g)
     s.flush()
