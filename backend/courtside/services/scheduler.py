@@ -118,12 +118,17 @@ def pregame_tick() -> None:
 
 
 def morning_job() -> None:
+    from .daily_review import daily_review
     from .digest import send_digest
     if not _morning_lock.acquire(blocking=False):
         return  # the scheduled job and the catch-up can both fire on wake
     try:
-        run_analysis(run_type="morning")
+        res = run_analysis(run_type="morning")
+        if res.get("error"):
+            log.warning("morning run failed; the catch-up check tries again")
+            return
         with session_scope() as s:
+            audit(s, "scheduler", "daily_review", rules=daily_review(s))
             send_digest(s, today_et(), "morning")
     finally:
         _morning_lock.release()

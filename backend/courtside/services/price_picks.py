@@ -88,7 +88,8 @@ def top_per_game(picks: dict[tuple, PricePick], already: dict[str, int]) -> dict
     return out
 
 
-def find_price_picks(snaps: Iterable, now: dt.datetime, max_age_min: float) -> dict[tuple, PricePick]:
+def find_price_picks(snaps: Iterable, now: dt.datetime, max_age_min: float,
+                     min_ev: float = MIN_PRICE_EV, min_others: int = MIN_OTHER_BOOKS) -> dict[tuple, PricePick]:
     """(game, player, market) -> the single best price mistake. Expects one quote per book and prop."""
     by_line: dict[tuple, list] = defaultdict(list)
     for sn in snaps:
@@ -102,12 +103,12 @@ def find_price_picks(snaps: Iterable, now: dt.datetime, max_age_min: float) -> d
         overs = {sn.book: no_vig_two_way(sn.over_price, sn.under_price)[0] for sn in quotes}
         for sn in quotes:
             others = [p for book, p in overs.items() if book != sn.book]
-            if len(others) < MIN_OTHER_BOOKS:
+            if len(others) < min_others:
                 continue
             fair_over = sum(others) / len(others)
             for side, price, fair in (("over", sn.over_price, fair_over), ("under", sn.under_price, 1 - fair_over)):
                 ev = fair * american_to_decimal(price) - 1
-                if ev < MIN_PRICE_EV - 1e-12:
+                if ev < min_ev - 1e-12:
                     continue
                 if key[:3] not in best or ev > best[key[:3]].ev:
                     best[key[:3]] = PricePick(sn, side, price, fair, ev, len(others))

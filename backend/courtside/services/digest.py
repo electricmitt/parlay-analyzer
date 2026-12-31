@@ -12,6 +12,7 @@ from ..config import ET, get_settings
 from ..models import Game, Notification, OddsSnapshot, Player, Prediction, utcnow
 from ..modeling.baseline import MARKET_LABELS
 from ..odds_math import profit_units
+from .daily_review import daily_review, review_lines
 from .learning import production_model
 from .notify import notify
 from .performance import settled_predictions
@@ -119,6 +120,8 @@ def build_digest(s: Session, day: dt.date, kind: str) -> tuple[str, str]:
         lines.append("Picks arrive about an hour before each game, when prices can be compared.")
         lines.extend(_yesterday(s, day))
         lines.extend(["", trial_line(s)])
+        review = review_lines(daily_review(s))
+        lines.extend(["", *review] if review else [])
         return title, "\n".join(lines)
 
     mv = production_model(s)
